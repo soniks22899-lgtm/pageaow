@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Horde Chat</title>
+<style>
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  font-family: system-ui, -apple-system, sans-serif;
+  background: #0f0f13; color: #eee;
+  display: flex; flex-direction: column;
+  padding: 8px; gap: 8px; overflow: hidden;
+}
+#topbar { display: flex; gap: 6px; align-items: center; }
+#topbar button {
+  background: #24242e; color: #eee; padding: 8px 12px;
+  border: none; border-radius: 8px; font-size: 14px; cursor: pointer;
+}
+#topbar button:active { background: #3a3a4a; }
+#chats {
+  display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; flex-shrink: 0;
+}
+.chatTab {
+  background: #24242e; color: #ccc; padding: 6px 10px;
+  border-radius: 8px; font-size: 13px; cursor: pointer;
+  white-space: nowrap; border: 1px solid transparent;
+}
+.chatTab.active { border-color: #2b5cff; color: #fff; }
+.chatTab span { margin-left: 6px; color: #ff6666; font-weight: bold; }
+#sysWrap label { font-size: 12px; color: #888; display: block; margin-bottom: 4px; }
+#sys {
+  width: 100%; height: 44px; font-size: 12px; padding: 6px 8px;
+  background: #1a1a22; color: #ccc; border: 1px solid #333;
+  border-radius: 8px; resize: none;
+}
+#log {
+  flex: 1; overflow-y: auto; padding: 8px;
+  display: flex; flex-direction: column; gap: 6px;
+  background: #141419; border-radius: 12px; min-height: 100px;
+}
+.msg {
+  max-width: 88%; padding: 8px 12px; border-radius: 14px;
+  font-size: 15px; line-height: 1.4; white-space: pre-wrap;
+  word-wrap: break-word;
+}
+.msg.user { align-self: flex-end; background: #2b5cff; color: #fff; border-bottom-right-radius: 4px; }
+.msg.ai { align-self: flex-start; background: #24242e; color: #eee; border-bottom-left-radius: 4px; }
+.msg.sys { align-self: center; background: transparent; color: #777; font-size: 12px; padding: 2px 8px; }
+.msg.err { align-self: center; background: #3a1a1a; color: #ff8888; font-size: 13px; }
+.modelName { font-size: 11px; color: #888; margin-bottom: 2px; }
+#controls { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+select, input, button {
+  font-size: 15px; padding: 9px 10px;
+  border-radius: 10px; border: none; outline: none;
+}
+select { background: #24242e; color: #eee; max-width: 100%; }
+input { flex: 1; min-width: 100px; background: #1a1a22; color: #eee; border: 1px solid #333; }
+button { background: #2b5cff; color: #fff; cursor: pointer; }
+button:active { background: #1f46c9; }
+#reset { background: #444; }
+</style>
+</head>
+<body>
+
+<div id="topbar">
+  <button id="newChat">+ Новый чат</button>
+  <button id="clearAll">Очистить всё</button>
+</div>
+
+<div id="chats"></div>
+
+<div id="sysWrap">
+  <label>Системный промпт (сохраняется в браузере):</label>
+  <textarea id="sys">Ты — ИИ-помощник, которого создал пользователь RMNK. Он написал для тебя HTML-интерфейс. Отвечай дружелюбно и по делу.</textarea>
+</div>
+
+<div id="log"></div>
+
+<div id="controls">
+  <select id="model">
+    <option value="koboldcpp/Qwen3-4B">Qwen3 4B</option>
+    <option value="koboldcpp/Llama-3.2-1B-Instruct">Llama 3.2 1B</option>
+    <option value="koboldcpp/L3-8B-Stheno-v3.2">L3 8B Stheno</option>
+    <option value="koboldcpp/Rocinante-XL-16B-v1">Rocinante XL 16B</option>
+  </select>
+  <input id="prompt" placeholder="Напиши...">
+  <button id="send">➤</button>
+  <button id="reset">✕</button>
+</div>
+
+<script>
+const log = document.getElementById('log');
+const promptInput = document.getElementById('prompt');
+const sendBtn = document.getElementById('send');
+const resetBtn = document.getElementById('reset');
+const modelSelect = document.getElementById('model');
+const sysInput = document.getElementById('sys');
+const chatsEl = document.getElementById('chats');
+
+const API_URL = 'https://oai.aihorde.net/v1/chat/completions';
+const API_KEY = '0000000000';
+
+let chats = [];
+let currentChatId = null;
+
+function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2); }
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem('horde_chats');
+    if (raw) chats = JSON.parse(raw);
+    const savedSys = localStorage.getItem('horde_sys');
+    if (savedSys !== null) sysInput.value = savedSys;
+  } catch (e) { chats = []; }
+  if (!chats.length) createChat(false);
+  else currentChatId = chats[0].id;
+}
+
+function saveState() {
+  try {
+    localStorage.setItem('horde_chats', JSON.stringify(chats));
+    localStorage.setItem('horde_sys', sysInput.value);
+  } catch (e) {}
+}
+
+function currentChat() {
+  return chats.find(c => c.id === currentChatId);
+}
+
+function createChat(save = true) {
+  const chat = { id: uid(), title: 'Новый чат', messages: [] };
+  chats.unshift(chat);
+  currentChatId = chat.id;
+  if (save) saveState();
+  renderChats();
+  renderMessages();
+}
+
+function renderChats() {
+  chatsEl.innerHTML = '';
+  for (const c of chats) {
+    const el = document.createElement('div');
+    el.className = 'chatTab' + (c.id === currentChatId ? ' active' : '');
+    el.textContent = c.title || 'Чат';
+    const del = document.createElement('span');
+    del.textContent = '×';
+    del.onclick = (e) => {
+      e.stopPropagation();
+      chats = chats.filter(x => x.id !== c.id);
+      if (!chats.length) createChat();
+      else if (currentChatId === c.id) currentChatId = chats[0].id;
+      saveState();
+      renderChats();
+      renderMessages();
+    };
+    el.appendChild(del);
+    el.onclick = () => {
+      currentChatId = c.id;
+      renderChats();
+      renderMessages();
+    };
+    chatsEl.appendChild(el);
+  }
+}
+
+function addMsg(text, cls, modelName) {
+  const chat = currentChat();
+  if (!chat) return;
+  chat.messages.push({ text, cls, modelName });
+  if (cls === 'user' && chat.title === 'Новый чат') {
+    chat.title = text.slice(0, 20);
+    renderChats();
+  }
+  renderMessages();
+}
+
+function renderMessages() {
+  log.innerHTML = '';
+  const chat = currentChat();
+  if (!chat) return;
+  for (const m of chat.messages) {
+    const div = document.createElement('div');
+    div.className = 'msg ' + m.cls;
+    if (m.modelName) {
+      const mn = document.createElement('div');
+      mn.className = 'modelName';
+      mn.textContent = m.modelName;
+      div.appendChild(mn);
+    }
+    const t = document.createElement('div');
+    t.textContent = m.text;
+    div.appendChild(t);
+    log.appendChild(div);
+  }
+  log.scrollTop = log.scrollHeight;
+}
+
+function buildHistory() {
+  const sys = sysInput.value.trim();
+  const base = sys ? [{ role: 'system', content: sys }] : [];
+  const chat = currentChat();
+  const hist = chat ? chat.messages.filter(m => m.cls === 'user' || m.cls === 'ai').map(m => ({
+    role: m.cls === 'user' ? 'user' : 'assistant',
+    content: m.text
+  })) : [];
+  return base.concat(hist);
+}
+
+async function ask() {
+  const text = promptInput.value.trim();
+  if (!text) return;
+  promptInput.value = '';
+  const model = modelSelect.value;
+  addMsg(text, 'user');
+  saveState();
+
+  try {
+    const response = await fetch(API_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${API_KEY}`,
+        'X-Title': 'Horde Chat RMNK'
+      },
+      body: JSON.stringify({
+        model: model,
+        messages: buildHistory(),
+        max_tokens: 512
+      })
+    });
+
+    if (!response.ok) {
+      const err = await response.text();
+      throw new Error(err);
+    }
+
+    const data = await response.json();
+    const answer = data.choices[0].message.content;
+    addMsg(answer, 'ai', model);
+    saveState();
+  } catch (e) {
+    addMsg('Ошибка: ' + e.message, 'err');
+    saveState();
+  }
+}
+
+sendBtn.addEventListener('click', ask);
+promptInput.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ask(); }
+});
+
+resetBtn.addEventListener('click', () => {
+  const chat = currentChat();
+  if (chat) { chat.messages = []; chat.title = 'Новый чат'; }
+  saveState();
+  renderChats();
+  renderMessages();
+  addMsg('История очищена.', 'sys');
+});
+
+document.getElementById('newChat').onclick = () => { createChat(); };
+document.getElementById('clearAll').onclick = () => {
+  if (!confirm('Удалить все чаты?')) return;
+  chats = []; createChat();
+};
+
+modelSelect.addEventListener('change', () => {
+  addMsg('Модель изменена: ' + modelSelect.value, 'sys');
+  saveState();
+});
+
+sysInput.addEventListener('change', saveState);
+
+loadState();
+renderChats();
+renderMessages();
+if (!currentChat().messages.length) addMsg('Готово. Выбери модель и напиши сообщение.', 'sys');
+</script>
+</body>
+</html>
